@@ -1,5 +1,5 @@
 // network-first service worker so the game also opens offline
-const C = 'beltopolis-v1';
+const C = 'beltopolis-skilltree-v76';
 self.addEventListener('install', e => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', e => {

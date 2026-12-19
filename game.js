@@ -103,6 +103,8 @@ const RECIPES = {
 // v70: belts merge into same-direction trunks (even from the side) and cross/turn under straight bridge decks, so crowded Hubs still connect; route-fail popup (Move Hub / Hub Extension); Hub Extension perk 5 ✦ (refund 95 ✦ once), unlimited placements; bridge items no longer vanish.
 // v71: faster first Ascension (quest bases 2.1/5.2/6.0, PACE_PROD 0.50, softer late-star quest scale); faster leveling (XP_GROW 1.12, 1.5× item XP) with a keep-your-level curve migrate; Ascend grants 10×★ ✦; Store removed from Rebirth; missing IAPs show Coming soon; permanent 2× Speed Boost IAP ($2.99) with on/off.
 // v73b: My Buildings removed from the Menu (the bottom-left Buildings button replaces it).
+// v76 (1.0.8): Playtime tracking (with one-time pre-1.0.8 estimate), 5 save slots with inline rename & two-tap delete, and 10 unlockable Ascension alternate app icons (★1–★100) on iOS.
+// v75 (1.0.5): full-game notices (one-time popup after Ascension ★1, lock + "Full game" on the Ascend button, unlock-screen line) and Level 1000 Legend (popup + 100 ✦, gold crown frame, a Legend star every 50 levels, Medals note).
 // v74 (1.0.5): compact icon-only resource bar with a pinned Aa toggle (persisted, default on) and the current quest item first with a gold highlight; tapping the Hub opens a Flow Rates sheet with rolling 60s delivery rates, active items above Idle, and a 2-column scrollable grid.
 // v73 (1.0.5): bottom-left Buildings button opens My Buildings; gold Rebirth/Ascension pill moved to the quest card's top-right; My Buildings type rows open a compact docked tray (~32% height) listing every instance — tap a row to center it above the tray (Viewing highlight + map ring/label).
 // v72d: bigger quest-card era/progress text (16px era/progress, 20px quest title); building panel pins Upgrade + Max + Pause at the top; Menu Rate Beltopolis row (App Store write-review link) plus requestNativeReview hook after Ascension; My Buildings finder (crafters, megas, Hub only — not harvesters); Daily Challenges (3 goals, 1 PP each, local-midnight reset) and Weekly Event (era-scaled goal, exclusive belt color kept forever, auto-equip + toggle).
@@ -936,7 +938,7 @@ function testPPAmount(){
 const TEST_PP = testPPAmount();
 const TEST_MODE = TEST_PP > 0;
 const SAVE_KEY = TEST_MODE ? 'autoforge_test_save_v1' : 'autoforge_save_v1'; // legacy single save (kept untouched as a backup after migrating to Slot 1)
-const SLOTS = 3, META_KEY = TEST_MODE ? 'autoforge_test_slots_v1' : 'autoforge_slots_v1';
+const SLOTS = 5, META_KEY = TEST_MODE ? 'autoforge_test_slots_v1' : 'autoforge_slots_v1';
 const slotKey = n => (TEST_MODE ? 'autoforge_test_slot_' : 'autoforge_slot_') + n;
 const oldSlotKey = n => (TEST_MODE ? 'autoforge_test_old_slot_' : 'autoforge_old_slot_') + n;
 function lsGet(k){ try { return localStorage.getItem(k); } catch(e){ return null; } }
@@ -1000,6 +1002,7 @@ function freshState(prev){
     st.stock.qcomp = (st.stock.qcomp||0) + Math.round(6*m);
   }
   if (hs){ if (un.includes('r:plank')) st.stock.plank = 4*hs; if (un.includes('res:stone')) st.stock.stone = 10*hs; if (un.includes('r:brick')) st.stock.brick = 3*hs; if (un.includes('r:ironIngot')) st.stock.ironIngot = 2*hs; if (sp){ if (un.includes('r:plank')) st.stock.plank=(st.stock.plank||0)+8*sp; if (un.includes('r:brick')) st.stock.brick=(st.stock.brick||0)+8*sp; } }
+  if (!p.daily) st.stats = { activeSec: 0, runSec: 0 };
   return retainInit(Object.assign(st, p.daily ? retainKeep(p) : {}));
 }
 const perk = id => (S.perks[id]||0);
@@ -2179,7 +2182,7 @@ function completeQuest(quiet){
   S.quest = 1; S.qprog = questN(eraQuest(S.rebirths)); S.finalDone = true; grant({res:1});
   if (!quiet){
     const ascendNow = S.rebirths >= lastEraOf(), pts = rebirthPoints();
-    showBanner('Era Complete!', ascendNow ? `Tap Ascend for +${pts} ✦ and a new cycle<br>${packTxt(1)}` : `Tap Rebirth for +1 ✦ and the next era<br>${packTxt(1)}`);
+    showBanner('Era Complete!', ascendNow && ascGated() ? `🔒 Ascending is part of the full game: one-time unlock, no ads<br>${packTxt(1)}` : ascendNow ? `Tap Ascend for +${pts} ✦ and a new cycle<br>${packTxt(1)}` : `Tap Rebirth for +1 ✦ and the next era<br>${packTxt(1)}`);
     confetti(); sfx('quest'); vibrate(30);
     document.getElementById('quest').classList.add('pulse'); setTimeout(()=>document.getElementById('quest').classList.remove('pulse'),700);
     setTimeout(() => { if (!sheetWrap.classList.contains('open')) openPerks(); }, 1600);
@@ -2498,8 +2501,62 @@ function catchUp(sec, popup){ // run offline progress for `sec` seconds away, th
 
 // ============================== SAVE / LOAD ==============================
 const B_on = b => !!(b && BUILDINGS[b.type] && BUILDINGS[b.type].on);
+// ---- playtime (next patch): active, visible play time only. Per save slot (lives in S.stats). ----
+// S.stats.activeSec = lifetime time with the game open and on screen (kept across Rebirth/Ascension).
+// S.stats.runSec    = same, but for the current run (reset on Rebirth/Ascension).
+// Offline / hidden / background time is never counted. stats.playSec (Never Sleeps) is unchanged: it includes offline time.
+const PT = {last: 0, on: false};
+function ptVisible(){ try { return document.visibilityState ? document.visibilityState === 'visible' : !document.hidden; } catch(e){ return true; } }
+function ptFlush(){
+  const now = Date.now();
+  if (!PT.last){ PT.last = now; PT.on = ptVisible(); return; }
+  const dt = (now - PT.last)/1000; PT.last = now;
+  // only count while the page was visible; a gap over 60s means the app was frozen/suspended, so skip it
+  if (!PT.on || !ptVisible() || !(dt > 0) || dt > 60 || !S || !S.stats) return;
+  S.stats.activeSec = (+S.stats.activeSec || 0) + dt;
+  S.stats.runSec = (+S.stats.runSec || 0) + dt;
+}
+function ptVisChange(){ ptFlush(); PT.on = ptVisible(); PT.last = Date.now(); }
+function fmtPlay(sec){
+  sec = Math.max(0, Math.floor(+sec || 0));
+  const h = Math.floor(sec/3600), m = Math.floor(sec%3600/60);
+  if (h > 0) return h + 'h ' + m + 'm';
+  if (m > 0) return m + 'm';
+  return sec > 0 ? '<1m' : '0m';
+}
+function hasLegacyProgress(d){
+  if (!d || typeof d !== 'object') return false;
+  return (d.asc|0) > 0 || (d.rebirths|0) > 0 || (d.level|0) > 1 || (Array.isArray(d.b) && d.b.length > 0) || !!(d.stats && (+d.stats.playSec || 0) > 0);
+}
+function estimateLegacyPlaySec(d){
+  if (!d) return 0;
+  const asc = Math.max(0, d.asc|0);
+  let priorEras = 0;
+  for (let a = 0; a < asc; a++) priorEras += cycleLen(a);
+  const curRebirths = Math.max(0, d.rebirths|0);
+  const statRebirths = (d.stats && (d.stats.rebirths|0)) || 0;
+  const totalEras = Math.max(priorEras + curRebirths, statRebirths);
+  const bCount = Array.isArray(d.b) ? d.b.length : 0;
+  const lv = Math.max(1, d.level|0);
+  const delObj = (d.stats && d.stats.del) || d.totalDelivered || {};
+  let del = 0;
+  for (const k in delObj) del += (+delObj[k] || 0);
+  const curEraSec = Math.min(1800, bCount * 20 + Math.max(0, lv - 1) * 180 + Math.min(900, Math.floor(del / 50) * 15));
+  const ps = +((d.stats && d.stats.playSec) || 0);
+  let est = totalEras * 1380 + curEraSec; // ~23 min per completed era (A1 ≈ 8h, A10 ≈ 108h)
+  if (est <= 0 && ps > 0) est = Math.min(600, Math.round(ps * 0.5));
+  if (ps > 0 && est > ps) est = ps; // never exceed recorded factory time (online + offline)
+  return Math.max(0, Math.round(est));
+}
+const slotPlaySec = d => {
+  if (!d) return 0;
+  if (d.stats && d.stats.activeSec != null) return Math.max(0, +d.stats.activeSec || 0);
+  return hasLegacyProgress(d) ? estimateLegacyPlaySec(d) : 0;
+};
+
 function save(){
   if (!S) return;
+  try { ptFlush(); } catch(e){}
   if (!Array.isArray(S.b)) S.b = [];
   if (!S.stock || typeof S.stock !== 'object') S.stock = {};
   try { S.landmarks = snapshotLandmarks(S); } catch(e){}
@@ -2668,8 +2725,10 @@ function load(){
 function dSafe(){ try { return slotData(META && META.active || 1); } catch(e){ return null; } }
 // switching slots: save the one you're playing, then load (and catch up) the other one
 function switchSlot(n){
-  if (n === META.active) return;
+  n = n|0; if (n < 1 || n > SLOTS || n === META.active) return;
   save(); closeSheet();
+  try { for (const id of ['daily','celebrate','fullPop','legendPop','packPop','medalPop']){ const e = document.getElementById(id); if (e) e.classList.remove('show'); } } catch(e){}
+  R.pendLv = null;
   META.active = n; writeMeta();
   load();
   if (!slotData(n)) save(); // a brand-new game gets written right away
@@ -6102,6 +6161,7 @@ function openIapScreen(k, opts){
     <div class="iap-tag">${I.tag}</div>
     <div class="iap-hero"><div class="iap-rays"></div><div class="iap-badge"><span>${I.ic}</span></div>${k==='pp25'?'<div class="iap-num">+25</div>':''}</div>
     <h1 class="iap-h">${I.name}</h1>
+    ${k==='asc' ? '<div class="iap-sub">One-time purchase · No ads · Unlocks all eras.</div>' : ''}
     <ul class="iap-list">${I.lines.map(t=>`<li><i>✓</i>${t}</li>`).join('')}</ul>
     ${extra}
     ${btn}
@@ -6136,7 +6196,7 @@ function openPerks(){
           <div class="rb-q">${can ? '✅ Quest done! Ready to rebirth' : `Quest: deliver ${fmt(q.n)} ${ITEMS[q.item].name} (${fmt(Math.min(S.qprog,q.n))}/${fmt(q.n)})`}</div></div>
           <div class="rb-pp"><span>✦</span>${S.pp}</div></div>
         <div class="rb-next">${img(nx.item)}<div><small>Next era: ${eraName(S.rebirths+1)}</small><b>${nx.kind}: ${nx.text}</b></div></div>
-        ${can ? `<button class="btn gold rb-go" data-a="rb">${S.rebirths>=lastEraOf()?(ascGated()?"⭐ Ascend now · Ascension Pass":`Ascend now · +${ascendPts((S.asc|0)+1)} ✦`):"Rebirth now · +1 ✦"}</button>` : `<div class="rb-lock">🔒 Finish this era's quest to rebirth. Each rebirth gives 1 ✦; Ascending gives 10 ✦, then 20, then 30…</div>`}
+        ${can ? `<button class="btn gold rb-go" data-a="rb">${S.rebirths>=lastEraOf()?(ascGated()?"🔒 Ascend now · Full game":`Ascend now · +${ascendPts((S.asc|0)+1)} ✦`):"Rebirth now · +1 ✦"}</button>` : `<div class="rb-lock">🔒 Finish this era's quest to rebirth. Each rebirth gives 1 ✦; Ascending gives 10 ✦, then 20, then 30…</div>`}
       </div>
       <h3 class="sl-h">Perk shop <span class="pk-sub">permanent · banked ✦ stay forever</span></h3>` +
       (() => {
@@ -6158,7 +6218,7 @@ function doRebirth(){
   const nextAsc = (S.asc|0) + (ascend ? 1 : 0);
   if (ascend && nextAsc >= 2 && ascGated()){ openIapScreen('asc', {gate:true, onDone: () => { if (!ascGated()) doRebirth(); }}); return false; }
   const next = freshState({rebirths: ascend ? 0 : S.rebirths+1, asc: nextAsc, eraCap: cycleLen(nextAsc), pp:S.pp+pts, perks:S.perks, sound:S.sound, ...retainKeep(S)});
-  S = next; statAdd('rebirths'); setupWorld(); cam.x = MAP_W/2; cam.y = MAP_H/2; cam.z = 44; cam.vx = cam.vy = 0; R.simClock = Date.now(); closeSheet(); save(); R.dirty = true;
+  S = next; if (S.stats) S.stats.runSec = 0; statAdd('rebirths'); setupWorld(); cam.x = MAP_W/2; cam.y = MAP_H/2; cam.z = 44; cam.vx = cam.vy = 0; R.simClock = Date.now(); closeSheet(); save(); R.dirty = true;
   if (ascend) celebrateAscension(S.asc, pts); else celebrate(from, pts);
   if (S.terrGen===TERR_GEN_ISLANDS) setTimeout(()=>toast('🏝️ This Ascension is an archipelago — Hub on the main island; belts bridge the water', 3800), 1600);
   else setTimeout(()=>toast('Place your Hub near the middle — it needs room around it for belts', 3200), 1600);
@@ -6284,6 +6344,10 @@ function celebrateAscension(n, pts){
     sfx('click'); el.classList.remove('show');
     const t = (u && !u.cap) ? `Era ${u.era} unlocked: ${u.rawName} → ${u.prodName}` : (u && u.cap) ? 'All 50 eras unlocked' : `★ Gold ${k ? HARV_NAME[k] : 'harvesters'}: free & 25% faster`;
     setTimeout(()=>toast(t, 4200), 300);
+    try {
+      const unlockedIcon = appIconPlugin() && APP_ICONS.find(x => x.req === n);
+      if (unlockedIcon) setTimeout(()=>toast('🎉 New App Icon unlocked: ' + unlockedIcon.name + ' (' + unlockedIcon.badge + ') — equip in Menu!', 4800), 4700);
+    } catch(e){}
     try { requestNativeReview(); } catch(e){}
   };
   confetti(); setTimeout(confetti, 350); setTimeout(confetti, 800); sfx('quest'); setTimeout(()=>sfx('upgrade'), 650); setTimeout(()=>sfx('quest'), 1300); vibrate(60);
@@ -6594,6 +6658,100 @@ function drawMbFocus(){
   ctx.restore();
 }
 
+// ---- Unlockable Ascension App Icons (iOS native alternate icons, v76 / 1.0.8) ----
+const APP_ICONS = [
+  { id: 'default', name: 'Default',  req: 0,   badge: 'Base',  img: 'icons/asc/default.png' },
+  { id: 'asc1',    name: 'Steel',    req: 1,   badge: '★1',    img: 'icons/asc/asc1.png' },
+  { id: 'asc2',    name: 'Bronze',   req: 2,   badge: '★2',    img: 'icons/asc/asc2.png' },
+  { id: 'asc3',    name: 'Emerald',  req: 3,   badge: '★3',    img: 'icons/asc/asc3.png' },
+  { id: 'asc5',    name: 'Royal',    req: 5,   badge: '★5',    img: 'icons/asc/asc5.png' },
+  { id: 'asc10',   name: 'Gold',     req: 10,  badge: '★10',   img: 'icons/asc/asc10.png' },
+  { id: 'asc15',   name: 'Sapphire', req: 15,  badge: '★15',   img: 'icons/asc/asc15.png' },
+  { id: 'asc25',   name: 'Crimson',  req: 25,  badge: '★25',   img: 'icons/asc/asc25.png' },
+  { id: 'asc50',   name: 'Obsidian', req: 50,  badge: '★50',   img: 'icons/asc/asc50.png' },
+  { id: 'asc75',   name: 'Cosmic',   req: 75,  badge: '★75',   img: 'icons/asc/asc75.png' },
+  { id: 'asc100',  name: 'Mythic',   req: 100, badge: '★100',  img: 'icons/asc/asc100.png' },
+];
+let curAppIcon = 'default';
+function appIconPlugin(){
+  try {
+    const C = window.Capacitor;
+    if (!C || !C.isNativePlatform || !C.isNativePlatform()) return null;
+    const p = C.Plugins && C.Plugins.AppIcon;
+    return (p && typeof p.setIcon === 'function') ? p : null;
+  } catch(e){ return null; }
+}
+function maxAscAcrossSlots(){
+  let m = (S && (S.asc|0)) || 0;
+  try {
+    for (let n = 1; n <= SLOTS; n++){
+      const d = (META && n === META.active) ? S : slotData(n);
+      if (d && (d.asc|0) > m) m = d.asc|0;
+    }
+  } catch(e){}
+  return m;
+}
+function syncCurrentAppIcon(){
+  const p = appIconPlugin();
+  if (!p || typeof p.getCurrentIcon !== 'function') return;
+  Promise.resolve(p.getCurrentIcon()).then(r => {
+    const ic = (r && r.icon) || 'default';
+    if (ic !== curAppIcon){ curAppIcon = ic; updateAppIconGridUI(); }
+  }).catch(()=>{});
+}
+function updateAppIconGridUI(){
+  const grid = document.getElementById('appIconGrid');
+  if (!grid) return;
+  grid.querySelectorAll('.ai-item').forEach(el => {
+    const on = el.dataset.icon === curAppIcon;
+    el.classList.toggle('on', on);
+    const tag = el.querySelector('.ai-st');
+    if (tag && !el.classList.contains('locked')) tag.textContent = on ? 'Equipped' : el.dataset.badge;
+  });
+}
+function appIconSection(){
+  if (!appIconPlugin()) return '';
+  const best = maxAscAcrossSlots();
+  const unlockedN = APP_ICONS.filter(x => x.req > 0 && best >= x.req).length;
+  const items = APP_ICONS.map(it => {
+    const unlocked = best >= it.req;
+    const on = unlocked && curAppIcon === it.id;
+    const cls = 'ai-item' + (on ? ' on' : '') + (unlocked ? '' : ' locked');
+    return '<button class="' + cls + '" data-icon="' + it.id + '" data-req="' + it.req + '" data-name="' + esc(it.name) + '" data-badge="' + esc(it.badge) + '" aria-label="' + esc(it.name) + ' app icon">'
+      + '<span class="ai-imgw"><img src="' + it.img + '" alt="' + esc(it.name) + '" loading="lazy">' + (unlocked ? '' : '<span class="ai-lock">🔒</span>') + '</span>'
+      + '<b class="ai-n">' + esc(it.name) + '</b>'
+      + '<span class="ai-st">' + (unlocked ? (on ? 'Equipped' : esc(it.badge)) : ('🔒 ★' + it.req)) + '</span>'
+      + '</button>';
+  }).join('');
+  return '<div class="ai-sec" id="appIconSec"><h3 class="sl-h">App Icon <span class="pk-sub">' + unlockedN + '/10 Ascension icons unlocked · best ★' + best + '</span></h3><div class="ai-grid" id="appIconGrid">' + items + '</div></div>';
+}
+function wireAppIcons(){
+  const grid = sheet.querySelector('#appIconGrid');
+  if (!grid) return;
+  syncCurrentAppIcon();
+  grid.querySelectorAll('.ai-item').forEach(el => {
+    el.onclick = async () => {
+      sfx('click');
+      const id = el.dataset.icon, req = +el.dataset.req || 0, name = el.dataset.name, badge = el.dataset.badge;
+      const best = maxAscAcrossSlots();
+      if (best < req){
+        toast('Reach Ascension ★' + req + ' to unlock the ' + name + ' app icon', 2600);
+        return;
+      }
+      const p = appIconPlugin();
+      if (!p) return;
+      try {
+        const res = await p.setIcon({ icon: id });
+        curAppIcon = (res && res.icon) || id;
+        updateAppIconGridUI();
+        toast(id === 'default' ? 'App icon set to Default' : ('App icon set to ' + name + ' (' + badge + ')'), 2400);
+      } catch(e){
+        toast('Could not change app icon right now', 2400);
+      }
+    };
+  });
+}
+
 function openMenu(){
   R.dkTab = 'menu';
   try { ensureEvents(); } catch(e){}
@@ -6617,12 +6775,15 @@ function openMenu(){
     ${S.hub ? `<button class="opt achbtn" data-a="mvhub"><span class="ach-ic">🏠</span><span class="ob"><b>Move Hub</b><small>Pick it up and place it on a new open spot</small></span><span class="chev">›</span></button>` : ''}
     <button class="opt achbtn" data-a="compact"><span class="ach-ic">Aa</span><span class="ob"><b>Compact resource bar</b><small>${stockCompact()?'Names hidden — more items fit on the bar':'Show icons and numbers only'}</small></span><span class="chev">${stockCompact()?'On':'Off'}</span></button>
     <button class="opt achbtn" data-a="photo"><span class="ach-ic">📷</span><span class="ob"><b>Photo Mode</b><small>Hide the UI and share a picture of your factory</small></span><span class="chev">›</span></button>
-    <div class="world-tag">${world().ic} <b>${world().name}</b><small>${S.terrGen===TERR_GEN_ISLANDS?'Archipelago · belts bridge water':'Ascension world · look only'}</small></div><h3 class="sl-h">Saves</h3><div id="slots">${slotCards()}</div>
+    <div class="pt-card" id="ptCard"><span class="pt-ic">⏱️</span><span class="ob"><b>Playtime</b><small id="ptRun">This run ${fmtPlay(S.stats && S.stats.runSec)}${S.stats && S.stats.activeEst ? ' · Includes est. pre-1.0.8 time' : ''}</small></span><b class="pt-v" id="ptVal">${fmtPlay(S.stats && S.stats.activeSec)}</b></div>
+    ${appIconSection()}
+    <div class="world-tag">${world().ic} <b>${world().name}</b><small>${S.terrGen===TERR_GEN_ISLANDS?'Archipelago · belts bridge water':'Ascension world · look only'}</small></div><h3 class="sl-h">Save slots <span class="pk-sub">${SLOTS} slots · each keeps its own progress</span></h3><div id="slots">${slotCards()}</div>
     ${boostOwned() ? `<button class="opt achbtn" data-a="boost"><span class="ach-ic">⚡</span><span class="ob"><b>Speed Boost</b><small>${boostOn()?'On · factory runs at 2× — tap to turn off':'Off · tap to run your factory at 2×'}</small></span><span class="chev">${boostOn()?'On':'Off'}</span></button>` : ''}
     <div class="row"><button class="btn gray" data-a="snd">Sound: ${S.sound?'On':'Off'}</button><button class="btn red" data-a="reset">Reset this slot</button></div>
     <div class="sub" style="margin-top:12px"><b>How to play</b><br>1. Place your Main Hub, then tap trees, rocks or ore to build harvesters — belts lay themselves to the Hub. When two belts cross at a right angle they hop over each other on a 🌉 bridge — items pass straight through both ways.<br>2. Tap open grass to build crafters (Workshop, Smelter, Assembler, Quantum Lab, and later a Fusion Forge, Collider, Starforge and Nexus). They pull ingredients from the Hub (blue belt) and send products back (orange belt).<br>3. Every era has ONE quest. Finish it, then Rebirth: you get 1 ✦ prestige point and a brand-new world with something new — Wood → Planks → Stone → … → Quantum.<br>4. Spend ✦ in the Perk shop (Rebirth button) on permanent upgrades — faster harvesters, crafting and belts, cheaper buildings and more. They're the only factory-wide upgrades, and they stay forever.<br>5. Finish every era in the cycle to ASCEND: back to Era 1 with your ✦ and perks, plus 10 ✦ for ★1, 20 ✦ for ★2, 30 ✦ for ★3, and so on. One more resource's harvesters turn GOLD — free, unlimited and 25% faster (Wood first, then Stone, Iron…). Each Ascension also adds one new era with a brand-new resource after Quantum, up to 50 eras.<br>6. Tap any building to upgrade just that one: Tiers 1–5 (more speed) and Double Output. The gold tile shows how many times you've reborn.<br>Drag to pan, pinch to zoom — pinch all the way out (or tap 🗺 Map) to see the whole map; tap 🏠 Hub to jump back to your base. 📷 Photo Mode is in this Menu. Progress saves automatically and keeps going at full speed while you're away (24h, more with Night Shift).<br>🏝️ Every 3rd Ascension from ★3 onward (★3, ★6, ★9, ★12…) is an island chain — belts cross water on causeways (no boats). 🎁 Open the game every day for one free Daily Spin — prizes scale with your level and Ascension, with a streak bonus and a rare Style Shop jackpot. 🏆 Achievements and the 📖 Recipe Book are in this Menu. Tap the quest card to see that item's recipe. 🌍 Each Ascension loads a new themed world — same resources, new look. 🪓 The Woodcutter's Hut and Quarry Hut are 5✦ perks: you can place up to 3 of each, all free. A worker walks out, brings back 1 Wood or Stone per trip (no belts), and a tree or rock takes 5 trips before it's gone for good. Demolish a hut to free a slot. ⭐ You have a Player Level that never resets — harvesting and crafting earn XP while you are playing (not while away). Every 10 levels grants +1 ✦ up to Level 100, then every 25 levels. Every 25 levels also earns a Medal. Spend ✦ in the Style Shop (Menu or the Rebirth tab) on belt colors, building looks, building styles, map themes and item trails. Looks only — unequip anytime. Tap a Hub on the map to open it.</div>
     <div class="row"><button class="btn" data-a="x">Close</button></div>`);
   wireSlots(); navSel('bMenu');
+  wireAppIcons();
   const rateBtn = sheet.querySelector('[data-a=rate]'); if (rateBtn) rateBtn.onclick = () => { sfx('click'); openReviewPage(); };
   const dch = sheet.querySelector('[data-a=dailych]'); if (dch) dch.onclick = () => { sfx('click'); openDailyChallenges(); };
   const wkb = sheet.querySelector('[data-a=weekly]'); if (wkb) wkb.onclick = () => { sfx('click'); openWeeklyEvent(); };
@@ -6650,23 +6811,50 @@ function slotSummary(d){
 }
 function slotCards(){
   let h = '';
+  try { ptFlush(); } catch(e){}
   for (let n = 1; n <= SLOTS; n++){
-    const act = n === META.active, d = act ? JSON.parse(JSON.stringify({v:SAVE_V, b:S.b.map(()=>0), quest:S.quest, rebirths:S.rebirths, asc:S.asc|0, pp:S.pp, hub:S.hub?1:null, totalDelivered:S.totalDelivered, level:S.level||1})) : slotData(n), sm = slotSummary(d);
+    const act = n === META.active, d = act ? S : slotData(n), sm = slotSummary(d);
+    const nb = d ? (d.b||[]).length : 0;
+    const played = d && d.hub ? `${worldName(d.asc|0)} · ${nb} building${nb===1?'':'s'}` : 'Hub not placed yet';
     h += `<div class="slot${act?' on':''}${sm?'':' empty'}" data-slot="${n}">
-      <div class="sl-top"><b class="sl-n">${esc(slotName(n))}</b><button class="sl-ed" data-s="ren" title="Rename">✏️</button>${act?'<span class="sl-tag">▶ Playing</span>':''}</div>
-      ${sm ? `<div class="sl-s">${sm.line1}</div><div class="sl-s">${sm.line2}</div><div class="sl-t">${act?'Playing now':'Last played '+ago(d.last||0)}</div>` : '<div class="sl-s">Empty slot</div>'}
-      <div class="sl-b">${act ? '' : sm ? `<button class="btn green" data-s="load">Load</button><button class="btn red" data-s="del">Delete</button>` : `<button class="btn" data-s="new">New Game</button>`}</div></div>`;
+      <div class="sl-top"><b class="sl-n">${esc(slotName(n))}</b><button class="sl-ed" data-s="ren" title="Rename" aria-label="Rename ${esc(slotName(n))}">✏️</button>${act?'<span class="sl-tag">▶ Playing</span>':''}</div>
+      ${sm ? `<div class="sl-s">${sm.line1}</div><div class="sl-s">⏱️ ${fmtPlay(slotPlaySec(d))} played · ${played}</div><div class="sl-t">${act?'Playing now':'Last played '+ago(d.last||0)}</div>` : '<div class="sl-s">Empty slot</div>'}
+      <div class="sl-b">${act ? `<button class="btn red" data-s="del">Delete</button>` : sm ? `<button class="btn" data-s="load">Load</button><button class="btn red" data-s="del">Delete</button>` : `<button class="btn" data-s="new">New Game</button>`}</div></div>`;
   }
   return h;
+}
+function refreshPlaytimeUI(){
+  try { ptFlush(); const v = $('ptVal'); if (v && sheetWrap.classList.contains('open')){ const t = fmtPlay(S.stats && S.stats.activeSec); if (v.textContent !== t) v.textContent = t; const r = $('ptRun'); if (r){ const rt = 'This run ' + fmtPlay(S.stats && S.stats.runSec) + (S.stats && S.stats.activeEst ? ' · Includes est. pre-1.0.8 time' : ''); if (r.textContent !== rt) r.textContent = rt; } } } catch(e){}
 }
 const esc = t => String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function wireSlots(){
   sheet.querySelectorAll('.slot').forEach(el => {
     const n = +el.dataset.slot, q = s => el.querySelector(`[data-s=${s}]`);
-    q('ren').onclick = ev => { ev.stopPropagation(); const v = prompt('Name this save', slotName(n)); if (v !== null){ renameSlot(n, v); openMenu(); } };
+    q('ren').onclick = ev => {
+      ev.stopPropagation();
+      const top = el.querySelector('.sl-top');
+      if (el.querySelector('.sl-ren')) return;
+      top.insertAdjacentHTML('afterend', `<div class="sl-ren"><input type="text" maxlength="20" value="${esc(slotName(n))}" aria-label="Save name"><button class="btn" data-s="renok">Save</button><button class="btn gray" data-s="renx">Cancel</button></div>`);
+      const box = el.querySelector('.sl-ren'), inp = box.querySelector('input');
+      try { inp.focus(); inp.select(); } catch(e){}
+      const done = ok => { if (ok) renameSlot(n, inp.value); openMenu(); };
+      box.querySelector('[data-s=renok]').onclick = () => done(true);
+      box.querySelector('[data-s=renx]').onclick = () => done(false);
+      inp.onkeydown = e => { if (e.key === 'Enter') done(true); else if (e.key === 'Escape') done(false); e.stopPropagation(); };
+    };
     if (q('load')) q('load').onclick = () => { switchSlot(n); toast(`Loaded ${slotName(n)}`); };
     if (q('new')) q('new').onclick = () => { switchSlot(n); toast(`${slotName(n)}: new game! Tap the map to place your Hub`, 2600); };
-    const del = q('del'); if (del) del.onclick = () => { if (del.dataset.c){ deleteSlot(n); toast(`${slotName(n)} deleted`); openMenu(); } else { del.dataset.c = 1; del.textContent = 'Tap again to delete'; } };
+    const del = q('del'); if (del) del.onclick = () => {
+      if (!del.dataset.c){ del.dataset.c = 1; del.textContent = 'Tap again to delete'; del.classList.add('armed'); return; }
+      if (n === META.active){
+        // deleting the slot you are playing: erase it and start a fresh game in the same slot
+        const snd = S.sound; try { localStorage.removeItem(slotKey(n)); } catch(e){}
+        delete META.names[n]; writeMeta();
+        S = freshState(); S.sound = snd; setupWorld(); cam.x = MAP_W/2; cam.y = MAP_H/2; cam.z = 44; cam.vx = cam.vy = 0; R.simClock = Date.now(); save();
+        R.dirty = true; R.pendingDaily = true; closeSheet(); openMenu();
+        toast(`${'Slot ' + n} deleted — new game`, 2400);
+      } else { deleteSlot(n); toast(`${slotName(n)} deleted`); openMenu(); }
+    };
   });
 }
 function welcomeBack(sec, gains){
@@ -6757,8 +6945,11 @@ function updateXpBar(){
   try { medalSync(); } catch(e){}
   const lv = S.level||1, need = xpNeed(lv), have = S.xp||0, f = need ? Math.max(0, Math.min(1, have/need)) : 0;
   const badge = $('xpBadge'), fill = $('xpFill'), lab = $('xpLab');
-  const bt = 'Lv '+lv;
+  let isLeg = false; try { isLeg = medalTop() >= LEGEND_LV; } catch(e){}
+  const bt = (isLeg ? '👑 ' : '') + 'Lv '+lv;
   if (badge && badge.textContent !== bt) badge.textContent = bt;
+  bar.classList.toggle('legend', isLeg);
+  const lg = $('xpLeg'); if (lg){ lg.hidden = !isLeg; if (isLeg){ const lt = 'Legend ★ x'+legendStars(); if (lg.textContent !== lt) lg.textContent = lt; } }
   if (fill) fill.style.width = (f*100).toFixed(1)+'%';
   if (lab){
     const tx = fmt(have)+' / '+fmt(need);
@@ -6886,7 +7077,7 @@ function updateUI(){
 let hintT = 0, uiT = 0;
 function uiTick(dt){
   if (S.hub && S.stats) S.stats.playSec += dt;
-  uiT += dt; if (uiT > 0.22){ uiT = 0; R.dirty = true; if ((R.achT = (R.achT||0)+1) % 5 === 0) checkAch(); if (R.achT % 50 === 0 && !sheetWrap.classList.contains('open') && !($('daily')||{classList:{contains:()=>0}}).classList.contains('show')) maybeDaily(); }
+  uiT += dt; if (uiT > 0.22){ uiT = 0; R.dirty = true; if ((R.achT = (R.achT||0)+1) % 5 === 0){ checkAch(); try { fullGameNoticeTick(); } catch(e){} } if (R.achT % 50 === 0 && !sheetWrap.classList.contains('open') && !($('daily')||{classList:{contains:()=>0}}).classList.contains('show')) maybeDaily(); }
   hintT -= dt; if (hintT > 0) return; hintT = 0.5;
   let h = '';
   if (R.placeLand) h = '🏛️ Tap open grass to place the '+(BUILDINGS[R.placeLand]&&BUILDINGS[R.placeLand].name||'landmark');
@@ -6994,7 +7185,12 @@ function retainInit(st){ // migration-safe: fill any missing fields. Never wipe 
   // legendary counters: backfill from what older saves already know (all idempotent maxes)
   const s = st.stats, mx = (k, v) => { if (!((s[k]||0) >= v)) s[k] = v; };
   mx('rebirths', (st.asc|0)*21 + (st.rebirths|0)); mx('days', st.daily.claims|0); mx('bestStreak', st.daily.streak|0); mx('streakLong', st.daily.streak|0);
-  mx('bridgesBuilt', s.maxBridges|0); s.playSec = +s.playSec || 0; if (!s.cos) s.cos = {};
+  mx('bridgesBuilt', s.maxBridges|0); s.playSec = +s.playSec || 0;
+  if (s.activeSec == null){
+    if (hasLegacyProgress(st)){ s.activeSec = estimateLegacyPlaySec(st); s.activeEst = true; s.runSec = 0; }
+    else { s.activeSec = 0; }
+  }
+  s.activeSec = Math.max(0, +s.activeSec || 0); s.runSec = Math.max(0, +s.runSec || 0); if (!s.cos) s.cos = {};
   // Player level / cosmetics: existing saves start at level 1, 0 XP, no shop items. Never wipe what is already there.
   if (st.level == null || (st.level|0) < 1) st.level = 1; else st.level = st.level|0;
   st.xp = Math.max(0, Math.floor(+st.xp || 0));
@@ -7757,6 +7953,74 @@ function refreshSandboxBadge(){
 }
 
 
+
+// ============================== FULL-GAME NOTICE (v75) ==============================
+// The Ascension Pass paywall exists only in the App Store build (IAP.native). Tell players plainly, once per device.
+const FULLNOTE_KEY = 'beltopolis_fullnote_v1';
+function fullGameNoticeDue(){
+  return !!(S && IAP.native && IAP.ready && !IAP.owned('asc') && (S.asc|0) >= 1 && !lsGet(FULLNOTE_KEY));
+}
+function fullGameNoticeTick(){
+  if (!fullGameNoticeDue() || medalBlocked() || (sheetWrap && sheetWrap.classList.contains('open')) || R.moveHub || R.moveLand) return;
+  showFullGameNotice();
+}
+function showFullGameNotice(){
+  lsSet(FULLNOTE_KEY, String(Date.now()));
+  let el = $('fullPop'); if (!el){ el = document.createElement('div'); el.id = 'fullPop'; el.setAttribute('role', 'dialog'); document.body.appendChild(el); }
+  el.innerHTML = `<div class="mp-box"><div class="mp-kick">GOOD TO KNOW</div>
+    <div class="fp-lock"><div class="mv-rays"></div><span>🔒</span></div>
+    <h2>Full game</h2>
+    <div class="fp-txt">Ascension 2 and beyond is part of the full game: one-time unlock, no ads ever.</div>
+    <div class="row"><button type="button" class="btn gray" data-a="x">OK</button><button type="button" class="btn" data-a="u">See the unlock</button></div></div>`;
+  el.classList.remove('show'); void el.offsetWidth; el.classList.add('show'); sfx('quest');
+  el.querySelector('[data-a=x]').onclick = () => { sfx('click'); el.classList.remove('show'); };
+  el.querySelector('[data-a=u]').onclick = () => { sfx('click'); el.classList.remove('show'); openIapScreen('asc', {gate:true}); };
+}
+
+// ============================== LEGEND (v75) ==============================
+// Lv 1000 = Legend: one-time +100 ✦, gold crown frame. Then a Legend star every 50 levels (1050, 1100, ...).
+// S.stats.legend = reward granted; S.stats.legendStars = stars the game already knows about. Derived from medalTop, so old saves get it on load.
+const LEGEND_LV = 1000, LEGEND_EVERY = 50, LEGEND_BONUS = 100;
+const legendStars = () => { const t = medalTop(); return t >= LEGEND_LV ? Math.floor((t - LEGEND_LV)/LEGEND_EVERY) : 0; };
+const legendNextLv = () => { const t = medalTop(); return t < LEGEND_LV ? LEGEND_LV : LEGEND_LV + (legendStars()+1)*LEGEND_EVERY; };
+function legendNoteHTML(){
+  const t = medalTop(), nx = legendNextLv(), n = nx - t, tl = `${n} level${n===1?'':'s'} to go`;
+  const chip = t >= LEGEND_LV ? `<span class="lg-chip">👑 Legend ★ x${legendStars()}</span>` : '';
+  return `<div class="md-leg">${chip}<span class="lg-note">${t < LEGEND_LV ? `Legend rewards start at Level ${nx}, ${tl}` : `Next Legend star at Level ${nx}, ${tl}`}</span></div>`;
+}
+let legendPending = null;
+function legendSync(){
+  const st = S.stats, top = medalTop(); if (top < LEGEND_LV) return;
+  const stars = legendStars();
+  if (!st.legend){
+    st.legend = 1; st.legendStars = stars; S.pp = (S.pp|0) + LEGEND_BONUS;
+    try { save(); } catch(e){}
+    legendPending = {stars};
+    clearTimeout(R.legendT); R.legendT = setTimeout(legendPump, 2800);
+  } else if (stars > (st.legendStars|0)){
+    st.legendStars = stars; try { save(); } catch(e){}
+    clearTimeout(R.legendStarT); R.legendStarT = setTimeout(() => { try { toast(`👑 Legend star! Legend ★ x${stars} · Level ${LEGEND_LV + stars*LEGEND_EVERY}`, 3400); sfx('quest'); } catch(e){} }, 1200);
+  }
+}
+function legendPump(){
+  if (!legendPending) return;
+  if (medalQ.length || medalBlocked() || (sheetWrap && sheetWrap.classList.contains('open'))){ clearTimeout(R.legendT); R.legendT = setTimeout(legendPump, 1200); return; }
+  const p = legendPending; legendPending = null; showLegendPop(p.stars);
+}
+function showLegendPop(stars){
+  let el = $('legendPop'); if (!el){ el = document.createElement('div'); el.id = 'legendPop'; el.setAttribute('role', 'dialog'); document.body.appendChild(el); }
+  el.innerHTML = `<div class="mp-box"><div class="mp-kick">👑 BELTOPOLIS LEGEND</div>
+    <div class="lg-crown"><div class="mv-rays"></div><span>👑</span></div>
+    <h2>Level ${LEGEND_LV}: Legend!</h2>
+    <div class="lg-bonus">+${LEGEND_BONUS} ✦</div><div class="mp-sub">Prestige points added</div>
+    <div class="fp-txt">Your level now has a gold crown. Earn a Legend star every ${LEGEND_EVERY} levels${stars ? ` · you have ★ x${stars}` : ''}.</div>
+    <div class="row"><button type="button" class="btn" data-a="x">Awesome!</button></div></div>`;
+  el.classList.remove('show'); void el.offsetWidth; el.classList.add('show');
+  try { confetti(); setTimeout(() => { try { confetti(); } catch(e){} }, 450); } catch(e){}
+  sfx('quest'); try { vibrate(30); } catch(e){}
+  el.querySelector('[data-a=x]').onclick = () => { sfx('click'); el.classList.remove('show'); try { updateUI(); } catch(e){} };
+}
+
 // ============================== MEDALS (v66) ==============================
 // One medal every 25 player levels, up to Lv 1000 (40 medals). Earned medals are derived from the highest
 // level ever reached (S.stats.medalTop), so older saves get theirs retroactively — quietly, with one toast + one glow.
@@ -7985,6 +8249,7 @@ function medalSync(){
   if (!S || !S.stats) return;
   const st = S.stats; st.medalTop = medalTop();
   if (!Array.isArray(st.medalNew)) st.medalNew = [];
+  try { legendSync(); } catch(e){}
   const earned = medalEarned();
   if (R.medalS !== S){
     // First look at this save (load, slot switch, rebirth): never pop up. Old saves get one toast + one glow.
@@ -8022,7 +8287,7 @@ function medalUI(){
 }
 function medalBlocked(){
   if (document.body.classList.contains('photo-mode')) return true;
-  for (const id of ['celebrate','daily','iapScreen','photoPrev','medalView','medalPop']){ const e = $(id); if (e && e.classList.contains('show')) return true; }
+  for (const id of ['celebrate','daily','iapScreen','photoPrev','medalView','medalPop','legendPop','fullPop','packPop']){ const e = $(id); if (e && e.classList.contains('show')) return true; }
   return false;
 }
 function medalPump(){
@@ -8063,6 +8328,7 @@ function openMedals(){
     <div class="md-hero"><div class="md-hi ${earned?medalFx(heroI):'lock'}"><img alt="" src="${medalURL(heroI, 80, true)}"></div><div class="md-hm"><b>${earned}/${MEDAL_N} Medals</b><small>One every ${MEDAL_EVERY} levels · you're Lv ${lv}</small>
       <div class="lv-bar"><i style="width:${(f*100).toFixed(1)}%"></i></div><div class="lv-n">${next ? `Next: <b>Level ${next} Medal</b> · ${next - top} level${next-top===1?'':'s'} to go` : 'Every medal earned — legendary!'}</div></div></div>
     <div class="sub">Tap an earned medal to show it off. Greyed medals unlock at the level shown.</div>
+    ${legendNoteHTML()}
     ${tiers}
     <div class="row"><button class="btn" data-a="x">Close</button></div>`, () => { R.medalWall = false; });
   navSel('bMenu');
@@ -8199,6 +8465,11 @@ try { load(); } catch(e){ try { if (!S) S = freshState(); retainInit(S); if (!R.
 try { bootTestSandbox(); } catch(e){}
 setTimeout(maybeDaily, 900);
 try { iapInit().catch(()=>{}); } catch(e){}
+PT.last = Date.now(); PT.on = ptVisible();
+document.addEventListener('visibilitychange', ptVisChange);
+addEventListener('pagehide', () => { ptFlush(); PT.on = false; });
+addEventListener('pageshow', () => { PT.last = Date.now(); PT.on = ptVisible(); });
+setInterval(() => { ptFlush(); refreshPlaytimeUI(); }, 1000);
 // leaving the app records the time; coming back to it catches up everything that happened meanwhile
 document.addEventListener('visibilitychange', () => { if (document.hidden) save(); else { setTimeout(maybeDaily, 600); const away = (Date.now() - (R.simClock||Date.now()))/1000; R.simClock = Date.now(); if (away >= 2){ R.simClock -= away*1000; catchUp(away, true); } } });
 addEventListener('pagehide', save); addEventListener('beforeunload', save);
@@ -8207,6 +8478,6 @@ setInterval(save, 5000);
 if ('serviceWorker' in navigator && location.protocol==='https:') navigator.serviceWorker.register('sw.js').catch(()=>{});
 requestAnimationFrame(t => { lastT = t; requestAnimationFrame(frame); });
 // test hooks
-window.AF = { DESK, deskSync, closeSheet, openMenu, openStore, openCosmetics, openReviewPage, requestNativeReview, REVIEW_URL, isFindableBuilding, openMyBuildings, openMyBuildingsType, mbFocus, mbFocusTarget, mbFindUid, rbToast, goToBuilt, buildingsByType, showFindToast, ensureEvents, ensureDailyChallenges, ensureWeekEvent, noteChProgress, claimChallenge, claimWeekEvent, openDailyChallenges, openWeeklyEvent, dailyChCounts, weekStartKey, clockDate, fmtRemain, WEEK_BELTS, IAP, IAP_IDS, iapInit, iapHandleTx, iapBuy, iapRestore, openIapScreen, applyRespec, perkSpent, ascGated, BUILD_ORDER, HUT_WALK, HUT_CHOP, HUT_REACH, HUT_HITS, HUT_PAYOUT, isHut, hutTv, hutItem, hutCenter, hutFindTarget, hutDoHit, hutWearLeft, stepHut, flowHut, hutReach, hutDismiss, hutRelink, hutCrewN, hutWalkSp, hutChopT, hutUpgCost, hutBuyUpg, openHutInfo, hutsOf, goToHut, goToHub, updateHutLocators, HUT_LOC_Z, BUILDING_OUTLINE, BUILDING_OUTLINE_COLOR, buildingOutlineW, strokeBuildingOutline, craftRate, harvTvOf, repairHarvesterTerrain, migrateMapCoords, migrateHubFromEdge, moveHubTo, findHubSafeSpot, startHubMove, cancelHubMove, endHubMove, openHubMovePlace, hubFits, hubEdgePad, hubEdgeErr, clampHubPlace, HUB_EDGE, lvSpeed, lvDouble, lvCost, migrateBuildingLv, MAX_LV, harvestItem, harvestMul, craftMul, beltSpeed, perkSpeed, paceQuest, PERKS, perkCost, megaUnlocked, openRecipeBook, openRecipeTree, crafterOf, updateUI, stockCompact, setStockCompact, applyStockCompact, resetHubFlow, noteHubFlow, hubFlowRate, hubFlowKeys, fmtFlow, questItem, WORLDS, world, worldOf, worldIdx, worldName, worldPreview, applyWorldFrame, mixHex, setWorld(i){ R.forceWorld = i==null?null:(i%WORLDS.length); if (R.terr) renderTerrain(); else applyWorldFrame(); R.dirty=true; }, trackDay, cosOn, ACH, checkAch, openAch, openDaily, claimDaily, dailyState, maybeDaily, offerDailySoon, isWoodCutter, cutterBelted, firstCutterConnected, dailyIntroReady, spinSlices, startSpin, pickSpin, prizeGrant, today, dayGap, prodMul, goldHub, retainInit, DAILY, gainXp, itemXp, xpNeed, xpNeedV3, xpPpAt, xpNextPp, XP_BASE, XP_GROW, XP_PP_EVERY, XP_CURVE_V, migrateXpReset, migrateAllSlotsXp, BASE_ERAS, MAX_ERAS, BASE_LAST, cycleLen, capOf, lastEraOf, migrateEraCap, POST_ERAS, POST_ART, applyPostQuantum, drawPauseBadge, pauseBadgeAt, pauseBadgeLayout, resumeFromBadge, COSMETICS, COS_BY_ID, MAP_PALETTES, beltSkin, beltPalette, skinHex, applyMapTheme, paintBuildCosmetic, rainbowHex, cosOwned, cosEq, buyCosmetic, equipCosmetic, openCosmetics, updateXpBar, celebrateLevel, flushLevelUp, xpLive, TEST_MODE, TEST_PP, testPPAmount, bootTestSandbox, refreshSandboxBadge, sandboxBadgeText, harvKeyOf, costOf, canPay, goldBonusLine, megaBlurb, bKey, drillOreTv, isLandType, isLandB, LAND_ORDER, LAND_OLD_SIZE, startLandmarkPlace, finishLandmarkTap, snapshotLandmarks, restoreLandmarks, migrateLandmarkScale, landFitErr, enterPhotoMode, exitPhotoMode, captureFactoryPhoto, shareFactoryPhoto, takeFactoryPhoto, showPhotoPreview, sharePhotoFromPreview, sharePreparedPhoto, closePhotoPreview, photoLooksValid, photoShareFile, formSetId, formKind, drawFormBuilding, drawFormIcon, formSetIcon, HUT_PLACE_MAX, isHutType, hutPlaced, hutSlotsLeft, hutAtCap, placeCheck, footprint, openBuildMenu, build, demolish, doRebirth, MAP_W, MAP_H, GRASS, TREE, STONE, IRON, SILVER, get terr(){return R.terr;}, get cam(){return cam;}, get bridges(){return R.bridges;}, recountBelts, routeBuilding, routeBuildingSafe, pickRoute, unroute, routeAllBuildings, beltConflicts, beltBlocked, needsBelt, celebrateAscension, eraUnlockOf, eraUnlockHTML, needsEraNews, markEraNews, maybeEraNews, showEraNewsCatchup, isGoldB, isGoldKey, ASC_ORDER, ASC_SPEED, ivOf, pickAt, get W(){return W;}, get H(){return H;}, get S(){return S;}, get multi(){return R.multi;}, openBulk, selectAllOfType, planNext, planTo, planTotal, affordable, removeRefund, exitMulti, toggleMulti, clearTile, clearCheck, CLEAR_YIELD, openBuildMenu, dblCost, DBL_CHANCE, tierCost, tierMul, openInfo, findRoute, placeCheck, setRecipe, costOf, canPay, bKey, nBuilt, recountBuilt, growthMul, reset(seed, era){ S = era ? freshState({rebirths:era, pp:0, perks:{}, sound:S.sound, ...retainKeep(S)}) : freshState(); if (seed) S.seed = seed; setupWorld(); R.dirty = true; R.pendingDaily = !!dailyState(); }, R, cam, build, tap, toWorld, toScreen, ERAS, eraQuest, eraUnlocks, eraReveal, eraName, eraLabel, doRebirth, celebrate, openPerks, RES, RES_BY_KEY, ORE_T, ITEMS, gotoEra(e, pp, seed, asc){ S = freshState({rebirths:e, asc: asc===undefined ? S.asc|0 : asc, pp:pp||0, perks:S.perks, sound:S.sound, ...retainKeep(S)}); if (seed) S.seed = seed; setupWorld(); cam.x = MAP_W/2; cam.y = MAP_H/2; R.dirty = true; }, migrateFishRemoval, migrateHutRemoval, migrateSurveyRemoval, migrateOuterResources, paintOuterResources, isIslandAsc, terrGenForAsc, islandGen, islandLayoutId, islandThemeId, islandLook, ISLAND_THEME, repairIslandResources, genIslandMapLegacy, TERR_GEN_LAND, TERR_GEN_ISLANDS, genMap, genIslandMap, spinStreakInfo, spinItemAmount, spinPrizeItems, jackpotSlice, SPIN_PP_FRAC, SPIN_JACK_FRAC, fitZ, clampCam, wholeMap, zoomTo, hudInsets, OV_Z, TAP_ZOOM_Z, BUILDINGS, idx, MAP_W, MAP_H, TREE:TREE, STONE, GRASS, drawItem, drawBuildingIcon, save, load, switchSlot, get AC(){return AC;}, get MASTER(){return MASTER;}, unlockAudio, sfx, get silentEl(){return silentEl;}, IOS, deleteSlot, renameSlot, get META(){return META;}, slotData, slotKey, SAVE_KEY, META_KEY, offlineProgress, catchUp, welcomeBack, doRebirth, completeQuest, step: simulate, RECIPES, has, reserveOf, bundle, packTxt, rTxt, grant, itemKnown, deliver };
-Object.assign(window.AF, { respackItems, grantRespack, showRespackPop, factoryFlows, iapShopHTML, MEDALS, MEDAL_TIERS, MEDAL_N, MEDAL_EVERY, medalSync, medalEarned, medalTop, medalURL, drawMedal, openMedals, openMedalView, showMedalPop, medalCard, shareMedal, medalMarkSeen, medalNewList, medalUI, medalQ, medalPump, boostMul, boostOn, setBoostOn, boostOwned, forceBoost, grantBoost, iapComingSoon, iapProduct, IAP_PERM, IAP_INFO, ascendPts, rebirthPoints, xpNeedV4, itemXpBase, XP_ITEM_MUL, XP_GROW_V4, PACE_PROD });
+window.AF = { PT, ptFlush, fmtPlay, estimateLegacyPlaySec, hasLegacyProgress, APP_ICONS, maxAscAcrossSlots, appIconPlugin, switchSlot, deleteSlot, get META(){ return META; }, SLOTS, DESK, deskSync, closeSheet, openMenu, openStore, openCosmetics, openReviewPage, requestNativeReview, REVIEW_URL, isFindableBuilding, openMyBuildings, openMyBuildingsType, mbFocus, mbFocusTarget, mbFindUid, rbToast, goToBuilt, buildingsByType, showFindToast, ensureEvents, ensureDailyChallenges, ensureWeekEvent, noteChProgress, claimChallenge, claimWeekEvent, openDailyChallenges, openWeeklyEvent, dailyChCounts, weekStartKey, clockDate, fmtRemain, WEEK_BELTS, IAP, IAP_IDS, iapInit, iapHandleTx, iapBuy, iapRestore, openIapScreen, applyRespec, perkSpent, ascGated, BUILD_ORDER, HUT_WALK, HUT_CHOP, HUT_REACH, HUT_HITS, HUT_PAYOUT, isHut, hutTv, hutItem, hutCenter, hutFindTarget, hutDoHit, hutWearLeft, stepHut, flowHut, hutReach, hutDismiss, hutRelink, hutCrewN, hutWalkSp, hutChopT, hutUpgCost, hutBuyUpg, openHutInfo, hutsOf, goToHut, goToHub, updateHutLocators, HUT_LOC_Z, BUILDING_OUTLINE, BUILDING_OUTLINE_COLOR, buildingOutlineW, strokeBuildingOutline, craftRate, harvTvOf, repairHarvesterTerrain, migrateMapCoords, migrateHubFromEdge, moveHubTo, findHubSafeSpot, startHubMove, cancelHubMove, endHubMove, openHubMovePlace, hubFits, hubEdgePad, hubEdgeErr, clampHubPlace, HUB_EDGE, lvSpeed, lvDouble, lvCost, migrateBuildingLv, MAX_LV, harvestItem, harvestMul, craftMul, beltSpeed, perkSpeed, paceQuest, PERKS, perkCost, megaUnlocked, openRecipeBook, openRecipeTree, crafterOf, updateUI, stockCompact, setStockCompact, applyStockCompact, resetHubFlow, noteHubFlow, hubFlowRate, hubFlowKeys, fmtFlow, questItem, WORLDS, world, worldOf, worldIdx, worldName, worldPreview, applyWorldFrame, mixHex, setWorld(i){ R.forceWorld = i==null?null:(i%WORLDS.length); if (R.terr) renderTerrain(); else applyWorldFrame(); R.dirty=true; }, trackDay, cosOn, ACH, checkAch, openAch, openDaily, claimDaily, dailyState, maybeDaily, offerDailySoon, isWoodCutter, cutterBelted, firstCutterConnected, dailyIntroReady, spinSlices, startSpin, pickSpin, prizeGrant, today, dayGap, prodMul, goldHub, retainInit, DAILY, gainXp, itemXp, xpNeed, xpNeedV3, xpPpAt, xpNextPp, XP_BASE, XP_GROW, XP_PP_EVERY, XP_CURVE_V, migrateXpReset, migrateAllSlotsXp, BASE_ERAS, MAX_ERAS, BASE_LAST, cycleLen, capOf, lastEraOf, migrateEraCap, POST_ERAS, POST_ART, applyPostQuantum, drawPauseBadge, pauseBadgeAt, pauseBadgeLayout, resumeFromBadge, COSMETICS, COS_BY_ID, MAP_PALETTES, beltSkin, beltPalette, skinHex, applyMapTheme, paintBuildCosmetic, rainbowHex, cosOwned, cosEq, buyCosmetic, equipCosmetic, openCosmetics, updateXpBar, celebrateLevel, flushLevelUp, xpLive, TEST_MODE, TEST_PP, testPPAmount, bootTestSandbox, refreshSandboxBadge, sandboxBadgeText, harvKeyOf, costOf, canPay, goldBonusLine, megaBlurb, bKey, drillOreTv, isLandType, isLandB, LAND_ORDER, LAND_OLD_SIZE, startLandmarkPlace, finishLandmarkTap, snapshotLandmarks, restoreLandmarks, migrateLandmarkScale, landFitErr, enterPhotoMode, exitPhotoMode, captureFactoryPhoto, shareFactoryPhoto, takeFactoryPhoto, showPhotoPreview, sharePhotoFromPreview, sharePreparedPhoto, closePhotoPreview, photoLooksValid, photoShareFile, formSetId, formKind, drawFormBuilding, drawFormIcon, formSetIcon, HUT_PLACE_MAX, isHutType, hutPlaced, hutSlotsLeft, hutAtCap, placeCheck, footprint, openBuildMenu, build, demolish, doRebirth, MAP_W, MAP_H, GRASS, TREE, STONE, IRON, SILVER, get terr(){return R.terr;}, get cam(){return cam;}, get bridges(){return R.bridges;}, recountBelts, routeBuilding, routeBuildingSafe, pickRoute, unroute, routeAllBuildings, beltConflicts, beltBlocked, needsBelt, celebrateAscension, eraUnlockOf, eraUnlockHTML, needsEraNews, markEraNews, maybeEraNews, showEraNewsCatchup, isGoldB, isGoldKey, ASC_ORDER, ASC_SPEED, ivOf, pickAt, get W(){return W;}, get H(){return H;}, get S(){return S;}, get multi(){return R.multi;}, openBulk, selectAllOfType, planNext, planTo, planTotal, affordable, removeRefund, exitMulti, toggleMulti, clearTile, clearCheck, CLEAR_YIELD, openBuildMenu, dblCost, DBL_CHANCE, tierCost, tierMul, openInfo, findRoute, placeCheck, setRecipe, costOf, canPay, bKey, nBuilt, recountBuilt, growthMul, reset(seed, era){ S = era ? freshState({rebirths:era, pp:0, perks:{}, sound:S.sound, ...retainKeep(S)}) : freshState(); if (seed) S.seed = seed; setupWorld(); R.dirty = true; R.pendingDaily = !!dailyState(); }, R, cam, build, tap, toWorld, toScreen, ERAS, eraQuest, eraUnlocks, eraReveal, eraName, eraLabel, doRebirth, celebrate, openPerks, RES, RES_BY_KEY, ORE_T, ITEMS, gotoEra(e, pp, seed, asc){ S = freshState({rebirths:e, asc: asc===undefined ? S.asc|0 : asc, pp:pp||0, perks:S.perks, sound:S.sound, ...retainKeep(S)}); if (seed) S.seed = seed; setupWorld(); cam.x = MAP_W/2; cam.y = MAP_H/2; R.dirty = true; }, migrateFishRemoval, migrateHutRemoval, migrateSurveyRemoval, migrateOuterResources, paintOuterResources, isIslandAsc, terrGenForAsc, islandGen, islandLayoutId, islandThemeId, islandLook, ISLAND_THEME, repairIslandResources, genIslandMapLegacy, TERR_GEN_LAND, TERR_GEN_ISLANDS, genMap, genIslandMap, spinStreakInfo, spinItemAmount, spinPrizeItems, jackpotSlice, SPIN_PP_FRAC, SPIN_JACK_FRAC, fitZ, clampCam, wholeMap, zoomTo, hudInsets, OV_Z, TAP_ZOOM_Z, BUILDINGS, idx, MAP_W, MAP_H, TREE:TREE, STONE, GRASS, drawItem, drawBuildingIcon, save, load, switchSlot, get AC(){return AC;}, get MASTER(){return MASTER;}, unlockAudio, sfx, get silentEl(){return silentEl;}, IOS, deleteSlot, renameSlot, get META(){return META;}, slotData, slotKey, SAVE_KEY, META_KEY, offlineProgress, catchUp, welcomeBack, doRebirth, completeQuest, step: simulate, RECIPES, has, reserveOf, bundle, packTxt, rTxt, grant, itemKnown, deliver };
+Object.assign(window.AF, { legendStars, legendNextLv, LEGEND_BONUS, showFullGameNotice, fullGameNoticeDue, showLegendPop, respackItems, grantRespack, showRespackPop, factoryFlows, iapShopHTML, MEDALS, MEDAL_TIERS, MEDAL_N, MEDAL_EVERY, medalSync, medalEarned, medalTop, medalURL, drawMedal, openMedals, openMedalView, showMedalPop, medalCard, shareMedal, medalMarkSeen, medalNewList, medalUI, medalQ, medalPump, boostMul, boostOn, setBoostOn, boostOwned, forceBoost, grantBoost, iapComingSoon, iapProduct, IAP_PERM, IAP_INFO, ascendPts, rebirthPoints, xpNeedV4, itemXpBase, XP_ITEM_MUL, XP_GROW_V4, PACE_PROD });
 })();
