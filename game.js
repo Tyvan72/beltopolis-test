@@ -944,7 +944,7 @@ const oldSlotKey = n => (TEST_MODE ? 'autoforge_test_old_slot_' : 'autoforge_old
 function lsGet(k){ try { return localStorage.getItem(k); } catch(e){ return null; } }
 function lsSet(k, v){ try { localStorage.setItem(k, v); return true; } catch(e){ return false; } }
 let META = null;
-function writeMeta(){ lsSet(META_KEY, JSON.stringify(META)); }
+function writeMeta(skipCloud){ lsSet(META_KEY, JSON.stringify(META)); if (!skipCloud) try { cloudSchedulePush(0); } catch(e){} }
 function initSlots(){
   try { META = JSON.parse(lsGet(META_KEY)); } catch(e){ META = null; }
   if (!META || typeof META !== 'object'){
@@ -2122,7 +2122,7 @@ function applyStockCompact(){
     btn.setAttribute('aria-label', on ? 'Show resource names' : 'Hide resource names');
   }
 }
-function setStockCompact(on){ lsSet(COMPACT_KEY, on ? '1' : '0'); applyStockCompact(); try { updateUI(); } catch(e){} }
+function setStockCompact(on){ lsSet(COMPACT_KEY, on ? '1' : '0'); applyStockCompact(); try { updateUI(); } catch(e){} try { cloudSchedulePush(0); } catch(e){} }
 function questItem(){ if (!S || S.finalDone) return null; try { const q = eraQuest(S.rebirths); return q && q.item; } catch(e){ return null; } }
 function resetHubFlow(){ R.hubFlow = {t0: performance.now(), ev:{}}; }
 function noteHubFlow(id, n){
@@ -2573,6 +2573,7 @@ function save(){
   for (const b of S.b) if (b && b.hq && B_on(b)){ data.stock = data.stock===S.stock ? {...S.stock} : data.stock; const id = harvestItem(b); if (id) data.stock[id] = (data.stock[id]||0)+b.hq; }
   if (R.paths) for (const p of R.paths) if (p && p.items) for (const it of p.items){ data.stock = data.stock===S.stock ? {...S.stock} : data.stock; data.stock[it.id] = (data.stock[it.id]||0)+(it.n||1); }
   lsSet(slotKey(META.active), JSON.stringify(data));
+  try { delete CLOUD.deleted[META.active]; cloudSchedulePush(META.active); } catch(e){}
 }
 // Fishing/Kitchen were removed (Nov 2026). Old saves: refund what was paid to build/upgrade them,
 // move kitchen buffers to the Hub, keep leftover fish/meals hidden (not in ITEMS), and carry an
@@ -2737,7 +2738,7 @@ function switchSlot(n){
   R.pendingDaily = !S.hub && !!dailyState();
   offerDailySoon(!!S.hub);
 }
-function deleteSlot(n){ if (n === META.active) return false; try { localStorage.removeItem(slotKey(n)); } catch(e){} delete META.names[n]; writeMeta(); return true; }
+function deleteSlot(n){ if (n === META.active) return false; try { localStorage.removeItem(slotKey(n)); } catch(e){} delete META.names[n]; try { CLOUD.deleted[n] = Date.now(); CLOUD.dirtySlots.add(n); } catch(e){} writeMeta(); return true; }
 function renameSlot(n, name){ name = String(name||'').trim().slice(0, 20); if (name && name !== 'Slot '+n) META.names[n] = name; else delete META.names[n]; writeMeta(); }
 function ago(t){ const s = Math.max(0, (Date.now()-t)/1000); if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s/60)+'m ago'; if (s < 86400) return Math.floor(s/3600)+'h ago'; return Math.floor(s/86400)+'d ago'; }
 function migrateMapCoords(){
@@ -5975,7 +5976,7 @@ const IAP_INFO = {
 const IAP = {
   native:false, plugin:null, products:{}, busy:false, ready:false,
   led(){ let l=null; try { l = JSON.parse(lsGet(IAP_KEY)); } catch(e){} if (!l || typeof l!=='object') l = {}; if (!l.owned) l.owned = {}; if (!l.cr) l.cr = {}; return l; },
-  put(l){ lsSet(IAP_KEY, JSON.stringify(l)); },
+  put(l){ lsSet(IAP_KEY, JSON.stringify(l)); try { cloudSchedulePush(0); } catch(e){} },
   owned(k){ return !!this.led().owned[k]; },
   price(k){ const p = this.products[IAP_IDS[k]]; return (p && p.priceString) || IAP_INFO[k].price; },
   keyOf(pid){ return Object.keys(IAP_IDS).find(k => IAP_IDS[k]===pid); },
@@ -6744,6 +6745,7 @@ function wireAppIcons(){
         const res = await p.setIcon({ icon: id });
         curAppIcon = (res && res.icon) || id;
         updateAppIconGridUI();
+        try { cloudSchedulePush(0); } catch(e){}
         toast(id === 'default' ? 'App icon set to Default' : ('App icon set to ' + name + ' (' + badge + ')'), 2400);
       } catch(e){
         toast('Could not change app icon right now', 2400);
@@ -6849,6 +6851,7 @@ function wireSlots(){
       if (n === META.active){
         // deleting the slot you are playing: erase it and start a fresh game in the same slot
         const snd = S.sound; try { localStorage.removeItem(slotKey(n)); } catch(e){}
+        try { CLOUD.deleted[n] = Date.now(); CLOUD.dirtySlots.add(n); } catch(e){}
         delete META.names[n]; writeMeta();
         S = freshState(); S.sound = snd; setupWorld(); cam.x = MAP_W/2; cam.y = MAP_H/2; cam.z = 44; cam.vx = cam.vy = 0; R.simClock = Date.now(); save();
         R.dirty = true; R.pendingDaily = true; closeSheet(); openMenu();
@@ -7965,7 +7968,7 @@ function fullGameNoticeTick(){
   showFullGameNotice();
 }
 function showFullGameNotice(){
-  lsSet(FULLNOTE_KEY, String(Date.now()));
+  lsSet(FULLNOTE_KEY, String(Date.now())); try { cloudSchedulePush(0); } catch(e){}
   let el = $('fullPop'); if (!el){ el = document.createElement('div'); el.id = 'fullPop'; el.setAttribute('role', 'dialog'); document.body.appendChild(el); }
   el.innerHTML = `<div class="mp-box"><div class="mp-kick">GOOD TO KNOW</div>
     <div class="fp-lock"><div class="mv-rays"></div><span>🔒</span></div>
@@ -8459,9 +8462,429 @@ function deskApply(){
   deskApply();
 })();
 
+
+// ============================== iCLOUD KEY-VALUE SYNC (v77) ==============================
+// Automatic iCloud backup & restore via NSUbiquitousKeyValueStore (CloudSync Capacitor plugin).
+// Zero-login, Data Not Collected, degrades to a no-op in plain web browsers & TEST_MODE.
+const CLOUD_META_KEY = 'bp_meta';
+const cloudSlotKey = n => 'bp_slot_' + n;
+const CLOUD = {
+  ready: false,
+  syncing: false,
+  pushTimer: null,
+  dirtySlots: new Set(),
+  dirtyMeta: false,
+  deleted: {},
+  lastHash: {},
+  listenerAdded: false,
+  localHadDataAtBoot: false,
+  bootPromise: null,
+  available: false,
+  lastPull: 0,
+  lastPush: 0,
+};
+function cloudSyncPlugin(){
+  if (TEST_MODE) return null;
+  try {
+    const C = window.Capacitor;
+    if (!C || !C.Plugins || !C.Plugins.CloudSync) return null;
+    const p = C.Plugins.CloudSync;
+    return (typeof p.getAll === 'function' && typeof p.setMany === 'function') ? p : null;
+  } catch(e){ return null; }
+}
+function bytesToBase64(bytes){
+  let bin = '';
+  const CHUNK = 0x2000;
+  for (let i = 0; i < bytes.length; i += CHUNK){
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(bin);
+}
+function base64ToBytes(b64){
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+async function cloudPack(str){
+  if (typeof str !== 'string') str = JSON.stringify(str);
+  try {
+    if (typeof CompressionStream === 'function'){
+      const cs = new CompressionStream('deflate-raw');
+      const w = cs.writable.getWriter();
+      const enc = new TextEncoder().encode(str);
+      w.write(enc);
+      w.close();
+      const ab = await new Response(cs.readable).arrayBuffer();
+      const packed = 'z1:' + bytesToBase64(new Uint8Array(ab));
+      if (packed.length < str.length + 3) return packed;
+    }
+  } catch(e){}
+  return 'r1:' + str;
+}
+async function cloudUnpack(raw){
+  if (typeof raw !== 'string' || !raw) return null;
+  try {
+    if (raw.startsWith('z1:')){
+      if (typeof DecompressionStream !== 'function') return null;
+      const bytes = base64ToBytes(raw.slice(3));
+      const ds = new DecompressionStream('deflate-raw');
+      const w = ds.writable.getWriter();
+      w.write(bytes);
+      w.close();
+      const ab = await new Response(ds.readable).arrayBuffer();
+      return new TextDecoder().decode(ab);
+    }
+    if (raw.startsWith('r1:')) return raw.slice(3);
+    return raw;
+  } catch(e){ return null; }
+}
+function slotHasProgress(d){
+  if (!d || typeof d !== 'object') return false;
+  return !!(d.hub || (Array.isArray(d.b) && d.b.length > 0) || (d.asc|0) > 0 || (d.rebirths|0) > 0 || (d.level|0) > 1 || slotPlaySec(d) >= 10 || (d.pp|0) > 0);
+}
+function isRemoteBetter(loc, rem){
+  if (!rem || typeof rem !== 'object' || rem.v !== SAVE_V) return false;
+  if (!loc || typeof loc !== 'object' || loc.v !== SAVE_V) return true;
+  const locProg = slotHasProgress(loc), remProg = slotHasProgress(rem);
+  if (remProg && !locProg) return true;
+  if (locProg && !remProg) return false;
+  const lAsc = loc.asc|0, rAsc = rem.asc|0;
+  if (rAsc !== lAsc) return rAsc > lAsc;
+  const lReb = loc.rebirths|0, rReb = rem.rebirths|0;
+  if (rReb !== lReb) return rReb > lReb;
+  const lSec = slotPlaySec(loc), rSec = slotPlaySec(rem);
+  if (Math.abs(rSec - lSec) > 5) return rSec > lSec;
+  const lLv = loc.level|0, rLv = rem.level|0;
+  if (rLv !== lLv) return rLv > lLv;
+  const lLast = +loc.last || 0, rLast = +rem.last || 0;
+  return rLast > lLast;
+}
+function cloudMergeIap(remIap){
+  if (!remIap || typeof remIap !== 'object') return false;
+  const loc = IAP.led();
+  let changed = false;
+  if (remIap.owned && typeof remIap.owned === 'object'){
+    for (const [k, v] of Object.entries(remIap.owned)){
+      if (v && !loc.owned[k]){ loc.owned[k] = v; changed = true; }
+    }
+  }
+  if (remIap.cr && typeof remIap.cr === 'object'){
+    for (const [k, v] of Object.entries(remIap.cr)){
+      if (v && !loc.cr[k]){ loc.cr[k] = v; changed = true; }
+    }
+  }
+  if (changed) lsSet(IAP_KEY, JSON.stringify(loc));
+  return changed;
+}
+function cloudBuildMetaPayload(){
+  const iap = IAP.led();
+  return JSON.stringify({
+    v: 1,
+    updatedAt: Date.now(),
+    active: (META && META.active) || 1,
+    names: (META && META.names) ? {...META.names} : {},
+    sv: (META && META.sv) || 2,
+    migrated: (META && META.migrated) || 1,
+    compact: lsGet(COMPACT_KEY),
+    iap: (Object.keys(iap.owned).length || Object.keys(iap.cr).length) ? iap : null,
+    fullnote: lsGet(FULLNOTE_KEY) || null,
+    icon: curAppIcon || 'default',
+    deleted: {...CLOUD.deleted},
+  });
+}
+function cloudCheckLocalPopulated(){
+  for (let n = 1; n <= SLOTS; n++){
+    if (slotHasProgress(slotData(n))) return true;
+  }
+  if (lsGet(SAVE_KEY)) return true;
+  return false;
+}
+function cloudSchedulePush(slotN){
+  if (!cloudSyncPlugin() || !CLOUD.ready) return;
+  if (slotN > 0 && slotN <= SLOTS) CLOUD.dirtySlots.add(slotN);
+  else CLOUD.dirtyMeta = true;
+  if (CLOUD.pushTimer) clearTimeout(CLOUD.pushTimer);
+  CLOUD.pushTimer = setTimeout(() => {
+    CLOUD.pushTimer = null;
+    cloudPushNow(false).catch(()=>{});
+  }, 2500);
+}
+function cloudFlushPush(){
+  if (!cloudSyncPlugin() || !CLOUD.ready) return;
+  if (CLOUD.pushTimer){ clearTimeout(CLOUD.pushTimer); CLOUD.pushTimer = null; }
+  return cloudPushNow(false).catch(()=>{});
+}
+async function cloudPushNow(pushAll){
+  const p = cloudSyncPlugin();
+  if (!p || !CLOUD.ready) return false;
+  const slotsToPush = new Set();
+  if (pushAll){
+    for (let n = 1; n <= SLOTS; n++) slotsToPush.add(n);
+    CLOUD.dirtyMeta = true;
+  } else {
+    for (const n of CLOUD.dirtySlots) slotsToPush.add(n);
+    CLOUD.dirtySlots.clear();
+  }
+  const wantMeta = CLOUD.dirtyMeta || slotsToPush.size > 0;
+  CLOUD.dirtyMeta = false;
+  if (!wantMeta && slotsToPush.size === 0) return false;
+
+  const items = {};
+  if (wantMeta){
+    const metaStr = cloudBuildMetaPayload();
+    if (metaStr !== CLOUD.lastHash[CLOUD_META_KEY]){
+      items[CLOUD_META_KEY] = metaStr;
+    }
+  }
+  // Order slots so active slot is packed first (quota priority)
+  const orderedSlots = [...slotsToPush].sort((a, b) => (a === META.active ? -1 : b === META.active ? 1 : a - b));
+  for (const n of orderedSlots){
+    const k = cloudSlotKey(n);
+    const raw = lsGet(slotKey(n));
+    if (!raw){
+      if (CLOUD.deleted[n]){
+        items[k] = '';
+      }
+      continue;
+    }
+    let parsed = null;
+    try { parsed = JSON.parse(raw); } catch(e){}
+    if (!parsed || parsed.v !== SAVE_V || !slotHasProgress(parsed)) continue;
+    if (raw === CLOUD.lastHash[k]) continue;
+    const packed = await cloudPack(raw);
+    items[k] = packed;
+  }
+
+  const keys = Object.keys(items);
+  if (!keys.length) return false;
+
+  // Enforce 1 MB NSUbiquitousKeyValueStore total budget conservatively (950 KB cap)
+  const MAX_TOTAL = 950_000;
+  let totalBytes = 0;
+  const filtered = {};
+  const enc = new TextEncoder();
+  const priorityKeys = [CLOUD_META_KEY, cloudSlotKey(META.active), ...keys.filter(k => k !== CLOUD_META_KEY && k !== cloudSlotKey(META.active))];
+  for (const k of priorityKeys){
+    if (!(k in items)) continue;
+    const v = items[k];
+    const sz = enc.encode(v).length;
+    if (totalBytes + sz > MAX_TOTAL){
+      try { console.warn('[CloudSync] Skipping key over 1MB budget:', k, sz); } catch(e){}
+      continue;
+    }
+    totalBytes += sz;
+    filtered[k] = v;
+  }
+  if (!Object.keys(filtered).length) return false;
+
+  try {
+    await p.setMany({ items: filtered });
+    CLOUD.lastPush = Date.now();
+    if (CLOUD_META_KEY in filtered) CLOUD.lastHash[CLOUD_META_KEY] = filtered[CLOUD_META_KEY];
+    for (const n of orderedSlots){
+      const k = cloudSlotKey(n);
+      if (k in filtered){
+        const raw = lsGet(slotKey(n));
+        if (raw) CLOUD.lastHash[k] = raw;
+        else delete CLOUD.lastHash[k];
+      }
+    }
+    return true;
+  } catch(e){ return false; }
+}
+async function cloudApplyRestoredIcon(iconId){
+  if (!iconId || iconId === 'default') return;
+  const ap = appIconPlugin();
+  if (!ap || typeof ap.setIcon !== 'function') return;
+  const entry = APP_ICONS.find(x => x.id === iconId);
+  if (!entry || maxAscAcrossSlots() < entry.req) return;
+  try {
+    const cur = (typeof ap.getCurrentIcon === 'function') ? await ap.getCurrentIcon() : null;
+    if (!cur || !cur.icon || cur.icon === 'default'){
+      const res = await ap.setIcon({ icon: iconId });
+      curAppIcon = (res && res.icon) || iconId;
+      updateAppIconGridUI();
+    }
+  } catch(e){}
+}
+async function cloudPullAndMerge(isBoot){
+  const p = cloudSyncPlugin();
+  if (!p) return { action: 'noop' };
+  if (CLOUD.syncing) return { action: 'busy' };
+  CLOUD.syncing = true;
+  try {
+    const res = await p.getAll({ prefix: 'bp_' });
+    CLOUD.available = !!(res && res.available);
+    CLOUD.lastPull = Date.now();
+    const items = (res && res.items && typeof res.items === 'object') ? res.items : {};
+
+    let remMeta = null;
+    if (items[CLOUD_META_KEY]){
+      try {
+        const unpackedMeta = await cloudUnpack(items[CLOUD_META_KEY]);
+        remMeta = JSON.parse(unpackedMeta || items[CLOUD_META_KEY]);
+      } catch(e){ remMeta = null; }
+    }
+    if (remMeta && remMeta.deleted && typeof remMeta.deleted === 'object'){
+      for (const [k, ts] of Object.entries(remMeta.deleted)){
+        const t = +ts || 0;
+        if (t > (+CLOUD.deleted[k] || 0)) CLOUD.deleted[k] = t;
+      }
+    }
+
+    const remSlots = {};
+    let remotePopulated = 0;
+    for (let n = 1; n <= SLOTS; n++){
+      const raw = items[cloudSlotKey(n)];
+      if (!raw) continue;
+      const jsonStr = await cloudUnpack(raw);
+      if (!jsonStr) continue;
+      try {
+        const d = JSON.parse(jsonStr);
+        if (d && d.v === SAVE_V && slotHasProgress(d)){
+          remSlots[n] = d;
+          remotePopulated++;
+        }
+      } catch(e){}
+    }
+
+    let localPopulated = 0;
+    for (let n = 1; n <= SLOTS; n++){
+      if (slotHasProgress(slotData(n))) localPopulated++;
+    }
+    const hasRemoteMeta = !!(remMeta && typeof remMeta === 'object');
+
+    // Case A: Remote is empty -> keep local intact and upload existing player's saves
+    if (remotePopulated === 0 && !hasRemoteMeta){
+      CLOUD.ready = true;
+      if (localPopulated > 0 || (META && META.names && Object.keys(META.names).length > 0)){
+        await cloudPushNow(true);
+        return { action: 'pushed_existing', localPopulated };
+      }
+      return { action: 'both_empty' };
+    }
+
+    // Case B: Fresh install / reinstall (local has no progress) & remote has data -> full restore!
+    const localEmpty = localPopulated === 0 && (!isBoot || !CLOUD.localHadDataAtBoot);
+    if (localEmpty && (remotePopulated > 0 || hasRemoteMeta)){
+      if (!META) initSlots();
+      for (let n = 1; n <= SLOTS; n++){
+        if (remSlots[n]){
+          const s = JSON.stringify(remSlots[n]);
+          lsSet(slotKey(n), s);
+          CLOUD.lastHash[cloudSlotKey(n)] = s;
+        }
+      }
+      if (remMeta){
+        if (remMeta.active >= 1 && remMeta.active <= SLOTS) META.active = remMeta.active|0;
+        else {
+          const firstPop = [1,2,3,4,5].find(n => !!remSlots[n]);
+          if (firstPop) META.active = firstPop;
+        }
+        META.names = (remMeta.names && typeof remMeta.names === 'object') ? {...remMeta.names} : {};
+        META.sv = 2; META.migrated = 1;
+        writeMeta(true);
+        if (remMeta.compact === '0' || remMeta.compact === '1'){
+          lsSet(COMPACT_KEY, remMeta.compact);
+          try { applyStockCompact(); } catch(e){}
+        }
+        if (remMeta.iap) cloudMergeIap(remMeta.iap);
+        if (remMeta.fullnote && !lsGet(FULLNOTE_KEY)) lsSet(FULLNOTE_KEY, String(remMeta.fullnote));
+      } else {
+        const firstPop = [1,2,3,4,5].find(n => !!remSlots[n]);
+        if (firstPop){ META.active = firstPop; writeMeta(true); }
+      }
+      CLOUD.ready = true;
+      load();
+      try { updateUI(); } catch(e){}
+      if (remMeta && remMeta.icon) cloudApplyRestoredIcon(remMeta.icon).catch(()=>{});
+      return { action: 'restored_fresh', restoredSlots: remotePopulated };
+    }
+
+    // Case C: Both local and remote have data -> safe per-slot merge
+    const changedSlots = new Set();
+    const localAhead = new Set();
+    for (let n = 1; n <= SLOTS; n++){
+      const loc = slotData(n);
+      const rem = remSlots[n] || null;
+      if (rem && slotHasProgress(rem)){
+        if (!loc || !slotHasProgress(loc)){
+          const delAt = +CLOUD.deleted[n] || 0;
+          const remLast = +rem.last || 0;
+          if (!(delAt && delAt > remLast + 2000)){
+            const s = JSON.stringify(rem);
+            lsSet(slotKey(n), s);
+            CLOUD.lastHash[cloudSlotKey(n)] = s;
+            changedSlots.add(n);
+          }
+        } else if (isRemoteBetter(loc, rem)){
+          const s = JSON.stringify(rem);
+          lsSet(slotKey(n), s);
+          CLOUD.lastHash[cloudSlotKey(n)] = s;
+          changedSlots.add(n);
+        } else if (isRemoteBetter(rem, loc)){
+          localAhead.add(n);
+        }
+      } else if (loc && slotHasProgress(loc)){
+        localAhead.add(n);
+      }
+    }
+
+    if (remMeta){
+      let metaChanged = false;
+      if (remMeta.names && typeof remMeta.names === 'object'){
+        for (const [k, v] of Object.entries(remMeta.names)){
+          const n = +k;
+          if (!v || !(n >= 1 && n <= SLOTS)) continue;
+          if (changedSlots.has(n) || (!META.names[n] && slotData(n))){
+            if (META.names[n] !== v){ META.names[n] = v; metaChanged = true; }
+          }
+        }
+      }
+      if (metaChanged) writeMeta(true);
+      if (remMeta.iap) cloudMergeIap(remMeta.iap);
+      if (remMeta.fullnote && !lsGet(FULLNOTE_KEY)) lsSet(FULLNOTE_KEY, String(remMeta.fullnote));
+    }
+
+    CLOUD.ready = true;
+    if (changedSlots.has(META.active)){
+      load();
+      try { updateUI(); } catch(e){}
+    }
+    if (localAhead.size > 0){
+      for (const n of localAhead) CLOUD.dirtySlots.add(n);
+      CLOUD.dirtyMeta = true;
+      await cloudPushNow(false);
+    }
+    return { action: 'merged', changedSlots: [...changedSlots], pushedSlots: [...localAhead] };
+  } catch(e){
+    CLOUD.ready = true;
+    return { action: 'error', error: String(e) };
+  } finally {
+    CLOUD.syncing = false;
+  }
+}
+function cloudBootSync(){
+  const p = cloudSyncPlugin();
+  if (!p) return null;
+  if (!CLOUD.listenerAdded && typeof p.addListener === 'function'){
+    CLOUD.listenerAdded = true;
+    try {
+      p.addListener('cloudChange', () => {
+        cloudPullAndMerge(false).catch(()=>{});
+      });
+    } catch(e){}
+  }
+  CLOUD.bootPromise = cloudPullAndMerge(true).catch(() => ({ action: 'error' }));
+  return CLOUD.bootPromise;
+}
+
 // ============================== BOOT ==============================
 addEventListener('resize', resize); addEventListener('orientationchange', () => setTimeout(resize, 200)); if (window.visualViewport) visualViewport.addEventListener('resize', resize); resize();
+try { CLOUD.localHadDataAtBoot = cloudCheckLocalPopulated(); } catch(e){}
 try { load(); } catch(e){ try { if (!S) S = freshState(); retainInit(S); if (!R.terr) setupWorld(); } catch(e2){} }
+try { cloudBootSync(); } catch(e){}
 try { bootTestSandbox(); } catch(e){}
 setTimeout(maybeDaily, 900);
 try { iapInit().catch(()=>{}); } catch(e){}
@@ -8471,13 +8894,13 @@ addEventListener('pagehide', () => { ptFlush(); PT.on = false; });
 addEventListener('pageshow', () => { PT.last = Date.now(); PT.on = ptVisible(); });
 setInterval(() => { ptFlush(); refreshPlaytimeUI(); }, 1000);
 // leaving the app records the time; coming back to it catches up everything that happened meanwhile
-document.addEventListener('visibilitychange', () => { if (document.hidden) save(); else { setTimeout(maybeDaily, 600); const away = (Date.now() - (R.simClock||Date.now()))/1000; R.simClock = Date.now(); if (away >= 2){ R.simClock -= away*1000; catchUp(away, true); } } });
-addEventListener('pagehide', save); addEventListener('beforeunload', save);
+document.addEventListener('visibilitychange', () => { if (document.hidden){ save(); cloudFlushPush(); } else { setTimeout(maybeDaily, 600); const away = (Date.now() - (R.simClock||Date.now()))/1000; R.simClock = Date.now(); if (away >= 2){ R.simClock -= away*1000; catchUp(away, true); } } });
+addEventListener('pagehide', () => { save(); cloudFlushPush(); }); addEventListener('beforeunload', () => { save(); cloudFlushPush(); });
 addEventListener('pageshow', e => { if (e.persisted){ const away = (Date.now() - (R.simClock||Date.now()))/1000; if (away >= 2) catchUp(away, true); } });
 setInterval(save, 5000);
 if ('serviceWorker' in navigator && location.protocol==='https:') navigator.serviceWorker.register('sw.js').catch(()=>{});
 requestAnimationFrame(t => { lastT = t; requestAnimationFrame(frame); });
 // test hooks
 window.AF = { PT, ptFlush, fmtPlay, estimateLegacyPlaySec, hasLegacyProgress, APP_ICONS, maxAscAcrossSlots, appIconPlugin, switchSlot, deleteSlot, get META(){ return META; }, SLOTS, DESK, deskSync, closeSheet, openMenu, openStore, openCosmetics, openReviewPage, requestNativeReview, REVIEW_URL, isFindableBuilding, openMyBuildings, openMyBuildingsType, mbFocus, mbFocusTarget, mbFindUid, rbToast, goToBuilt, buildingsByType, showFindToast, ensureEvents, ensureDailyChallenges, ensureWeekEvent, noteChProgress, claimChallenge, claimWeekEvent, openDailyChallenges, openWeeklyEvent, dailyChCounts, weekStartKey, clockDate, fmtRemain, WEEK_BELTS, IAP, IAP_IDS, iapInit, iapHandleTx, iapBuy, iapRestore, openIapScreen, applyRespec, perkSpent, ascGated, BUILD_ORDER, HUT_WALK, HUT_CHOP, HUT_REACH, HUT_HITS, HUT_PAYOUT, isHut, hutTv, hutItem, hutCenter, hutFindTarget, hutDoHit, hutWearLeft, stepHut, flowHut, hutReach, hutDismiss, hutRelink, hutCrewN, hutWalkSp, hutChopT, hutUpgCost, hutBuyUpg, openHutInfo, hutsOf, goToHut, goToHub, updateHutLocators, HUT_LOC_Z, BUILDING_OUTLINE, BUILDING_OUTLINE_COLOR, buildingOutlineW, strokeBuildingOutline, craftRate, harvTvOf, repairHarvesterTerrain, migrateMapCoords, migrateHubFromEdge, moveHubTo, findHubSafeSpot, startHubMove, cancelHubMove, endHubMove, openHubMovePlace, hubFits, hubEdgePad, hubEdgeErr, clampHubPlace, HUB_EDGE, lvSpeed, lvDouble, lvCost, migrateBuildingLv, MAX_LV, harvestItem, harvestMul, craftMul, beltSpeed, perkSpeed, paceQuest, PERKS, perkCost, megaUnlocked, openRecipeBook, openRecipeTree, crafterOf, updateUI, stockCompact, setStockCompact, applyStockCompact, resetHubFlow, noteHubFlow, hubFlowRate, hubFlowKeys, fmtFlow, questItem, WORLDS, world, worldOf, worldIdx, worldName, worldPreview, applyWorldFrame, mixHex, setWorld(i){ R.forceWorld = i==null?null:(i%WORLDS.length); if (R.terr) renderTerrain(); else applyWorldFrame(); R.dirty=true; }, trackDay, cosOn, ACH, checkAch, openAch, openDaily, claimDaily, dailyState, maybeDaily, offerDailySoon, isWoodCutter, cutterBelted, firstCutterConnected, dailyIntroReady, spinSlices, startSpin, pickSpin, prizeGrant, today, dayGap, prodMul, goldHub, retainInit, DAILY, gainXp, itemXp, xpNeed, xpNeedV3, xpPpAt, xpNextPp, XP_BASE, XP_GROW, XP_PP_EVERY, XP_CURVE_V, migrateXpReset, migrateAllSlotsXp, BASE_ERAS, MAX_ERAS, BASE_LAST, cycleLen, capOf, lastEraOf, migrateEraCap, POST_ERAS, POST_ART, applyPostQuantum, drawPauseBadge, pauseBadgeAt, pauseBadgeLayout, resumeFromBadge, COSMETICS, COS_BY_ID, MAP_PALETTES, beltSkin, beltPalette, skinHex, applyMapTheme, paintBuildCosmetic, rainbowHex, cosOwned, cosEq, buyCosmetic, equipCosmetic, openCosmetics, updateXpBar, celebrateLevel, flushLevelUp, xpLive, TEST_MODE, TEST_PP, testPPAmount, bootTestSandbox, refreshSandboxBadge, sandboxBadgeText, harvKeyOf, costOf, canPay, goldBonusLine, megaBlurb, bKey, drillOreTv, isLandType, isLandB, LAND_ORDER, LAND_OLD_SIZE, startLandmarkPlace, finishLandmarkTap, snapshotLandmarks, restoreLandmarks, migrateLandmarkScale, landFitErr, enterPhotoMode, exitPhotoMode, captureFactoryPhoto, shareFactoryPhoto, takeFactoryPhoto, showPhotoPreview, sharePhotoFromPreview, sharePreparedPhoto, closePhotoPreview, photoLooksValid, photoShareFile, formSetId, formKind, drawFormBuilding, drawFormIcon, formSetIcon, HUT_PLACE_MAX, isHutType, hutPlaced, hutSlotsLeft, hutAtCap, placeCheck, footprint, openBuildMenu, build, demolish, doRebirth, MAP_W, MAP_H, GRASS, TREE, STONE, IRON, SILVER, get terr(){return R.terr;}, get cam(){return cam;}, get bridges(){return R.bridges;}, recountBelts, routeBuilding, routeBuildingSafe, pickRoute, unroute, routeAllBuildings, beltConflicts, beltBlocked, needsBelt, celebrateAscension, eraUnlockOf, eraUnlockHTML, needsEraNews, markEraNews, maybeEraNews, showEraNewsCatchup, isGoldB, isGoldKey, ASC_ORDER, ASC_SPEED, ivOf, pickAt, get W(){return W;}, get H(){return H;}, get S(){return S;}, get multi(){return R.multi;}, openBulk, selectAllOfType, planNext, planTo, planTotal, affordable, removeRefund, exitMulti, toggleMulti, clearTile, clearCheck, CLEAR_YIELD, openBuildMenu, dblCost, DBL_CHANCE, tierCost, tierMul, openInfo, findRoute, placeCheck, setRecipe, costOf, canPay, bKey, nBuilt, recountBuilt, growthMul, reset(seed, era){ S = era ? freshState({rebirths:era, pp:0, perks:{}, sound:S.sound, ...retainKeep(S)}) : freshState(); if (seed) S.seed = seed; setupWorld(); R.dirty = true; R.pendingDaily = !!dailyState(); }, R, cam, build, tap, toWorld, toScreen, ERAS, eraQuest, eraUnlocks, eraReveal, eraName, eraLabel, doRebirth, celebrate, openPerks, RES, RES_BY_KEY, ORE_T, ITEMS, gotoEra(e, pp, seed, asc){ S = freshState({rebirths:e, asc: asc===undefined ? S.asc|0 : asc, pp:pp||0, perks:S.perks, sound:S.sound, ...retainKeep(S)}); if (seed) S.seed = seed; setupWorld(); cam.x = MAP_W/2; cam.y = MAP_H/2; R.dirty = true; }, migrateFishRemoval, migrateHutRemoval, migrateSurveyRemoval, migrateOuterResources, paintOuterResources, isIslandAsc, terrGenForAsc, islandGen, islandLayoutId, islandThemeId, islandLook, ISLAND_THEME, repairIslandResources, genIslandMapLegacy, TERR_GEN_LAND, TERR_GEN_ISLANDS, genMap, genIslandMap, spinStreakInfo, spinItemAmount, spinPrizeItems, jackpotSlice, SPIN_PP_FRAC, SPIN_JACK_FRAC, fitZ, clampCam, wholeMap, zoomTo, hudInsets, OV_Z, TAP_ZOOM_Z, BUILDINGS, idx, MAP_W, MAP_H, TREE:TREE, STONE, GRASS, drawItem, drawBuildingIcon, save, load, switchSlot, get AC(){return AC;}, get MASTER(){return MASTER;}, unlockAudio, sfx, get silentEl(){return silentEl;}, IOS, deleteSlot, renameSlot, get META(){return META;}, slotData, slotKey, SAVE_KEY, META_KEY, offlineProgress, catchUp, welcomeBack, doRebirth, completeQuest, step: simulate, RECIPES, has, reserveOf, bundle, packTxt, rTxt, grant, itemKnown, deliver };
-Object.assign(window.AF, { legendStars, legendNextLv, LEGEND_BONUS, showFullGameNotice, fullGameNoticeDue, showLegendPop, respackItems, grantRespack, showRespackPop, factoryFlows, iapShopHTML, MEDALS, MEDAL_TIERS, MEDAL_N, MEDAL_EVERY, medalSync, medalEarned, medalTop, medalURL, drawMedal, openMedals, openMedalView, showMedalPop, medalCard, shareMedal, medalMarkSeen, medalNewList, medalUI, medalQ, medalPump, boostMul, boostOn, setBoostOn, boostOwned, forceBoost, grantBoost, iapComingSoon, iapProduct, IAP_PERM, IAP_INFO, ascendPts, rebirthPoints, xpNeedV4, itemXpBase, XP_ITEM_MUL, XP_GROW_V4, PACE_PROD });
+Object.assign(window.AF, { CLOUD, cloudSyncPlugin, cloudPack, cloudUnpack, cloudPullAndMerge, cloudPushNow, cloudFlushPush, cloudBootSync, isRemoteBetter, slotHasProgress, legendStars, legendNextLv, LEGEND_BONUS, showFullGameNotice, fullGameNoticeDue, showLegendPop, respackItems, grantRespack, showRespackPop, factoryFlows, iapShopHTML, MEDALS, MEDAL_TIERS, MEDAL_N, MEDAL_EVERY, medalSync, medalEarned, medalTop, medalURL, drawMedal, openMedals, openMedalView, showMedalPop, medalCard, shareMedal, medalMarkSeen, medalNewList, medalUI, medalQ, medalPump, boostMul, boostOn, setBoostOn, boostOwned, forceBoost, grantBoost, iapComingSoon, iapProduct, IAP_PERM, IAP_INFO, ascendPts, rebirthPoints, xpNeedV4, itemXpBase, XP_ITEM_MUL, XP_GROW_V4, PACE_PROD });
 })();
